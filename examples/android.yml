@@ -1,0 +1,25 @@
+# Copy to .github/workflows/android.yml in an app and change the tasks.
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    # A public repository: never run pull requests from forks on a self-hosted runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: kopylovis/kitmeister-ci/.github/workflows/android.yml@v1
+    with:
+      tasks: testDebugUnitTest assembleDebug
+    secrets: inherit
