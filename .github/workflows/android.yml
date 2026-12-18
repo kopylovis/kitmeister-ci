@@ -1,0 +1,139 @@
+name: Android
+
+# Builds and tests an Android or Kotlin Multiplatform app with Gradle. Called from an app's workflow:
+#
+#   jobs:
+#     build:
+#       uses: kopylovis/kitmeister-ci/.github/workflows/android.yml@v1
+#       with:
+#         tasks: testDebugUnitTest assembleDebug
+#       secrets: inherit
+#
+# The job runs on the self-hosted runners labelled `home` by default. Pass runs-on: ubuntu-latest to go back to a
+# GitHub-hosted runner.
+
+on:
+  workflow_call:
+    inputs:
+      tasks:
+        description: Gradle tasks and arguments, e.g. ":app:testDebugUnitTest :app:assembleDebug".
+        type: string
+        required: true
+      runs-on:
+        description: The runner as JSON, a label list or one label.
+        type: string
+        default: '["self-hosted", "home"]'
+      timeout-minutes:
+        type: number
+        default: 45
+      java-versions:
+        description: JDKs to install, one per line; the last one is JAVA_HOME. Gradle toolchains find the others.
+        type: string
+        default: "21"
+      submodules:
+        description: Check out git submodules too (true, false or recursive).
+        type: string
+        default: "false"
+      android-packages:
+        description: Android SDK packages to install besides what the build downloads itself.
+        type: string
+        default: platform-tools
+      throwaway-keystore:
+        description: >
+          Write a fresh signing key to local.properties as KEY_ALIAS, KEY_PASSWORD, STORE_FILE and STORE_PASSWORD, for
+          builds that sign a release with whatever key local.properties names.
+        type: boolean
+        default: false
+      local-properties:
+        description: Extra lines for local.properties.
+        type: string
+        default: ""
+      artifact-name:
+        description: Upload what artifact-path matches under this name.
+        type: string
+        default: ""
+      artifact-path:
+        type: string
+        default: ""
+      artifact-retention-days:
+        type: number
+        default: 7
+    secrets:
+      GH_PACKAGES_TOKEN:
+        description: A token with read:packages, for kitmeister and other GitHub Packages dependencies.
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(startsWith(inputs.runs-on, '[') && inputs.runs-on || format('"{0}"', inputs.runs-on)) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      ORG_GRADLE_PROJECT_gh_releaser_name: ${{ github.repository_owner }}
+      ORG_GRADLE_PROJECT_gh_releaser_key: ${{ secrets.GH_PACKAGES_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-versions }}
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ${{ inputs.android-packages }}
+          log-accepted-android-sdk-licenses: false
+
+      - name: Write local.properties
+        env:
+          THROWAWAY_KEYSTORE: ${{ inputs.throwaway-keystore }}
+          EXTRA: ${{ inputs.local-properties }}
+        run: |
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            if [ "$THROWAWAY_KEYSTORE" = true ]; then
+              keystore="$RUNNER_TEMP/ci-throwaway.jks"
+              rm -f "$keystore"
+              keytool -genkeypair -noprompt -alias ci -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=CI" -keystore "$keystore" -storepass ci-throwaway -keypass ci-throwaway >&2
+              echo "KEY_ALIAS=ci"
+              echo "KEY_PASSWORD=ci-throwaway"
+              echo "STORE_FILE=$keystore"
+              echo "STORE_PASSWORD=ci-throwaway"
+            fi
+            [ -z "$EXTRA" ] || printf '%s\n' "$EXTRA"
+          } > local.properties
+
+      - name: Gradle
+        env:
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          # shellcheck disable=SC2086 # the tasks are a list of words
+          ./gradlew --stacktrace --console=plain $TASKS
+
+      - name: Upload ${{ inputs.artifact-name }}
+        if: inputs.artifact-name != '' && inputs.artifact-path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact-retention-days }}
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ github.job }}-${{ github.run_attempt }}
+          path: '**/build/reports/tests/'
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove local.properties and the throwaway key
+        if: always()
+        run: rm -f local.properties "$RUNNER_TEMP/ci-throwaway.jks"
